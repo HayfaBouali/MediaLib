@@ -12,6 +12,20 @@ Application de gestion de bibliothèque avec ASP.NET Core, Blazor WebAssembly et
 - Gestion des utilisateurs, rôles et activation des comptes (Admin)
 - Recommandation de livres avec Gemini (utilisateurs connectés)
 
+## Aperçu
+
+### Accueil
+![Accueil de MediaLib](docs/images/01-accueil.png)
+
+### Catalogue
+![Catalogue des livres](docs/images/02-catalogue.png)
+
+### Recommandation avec Gemini
+![Recommandations de livres par IA](docs/images/03-recommandation-ia.png)
+
+### Gestion des livres
+![Page de gestion des livres](docs/images/04-gestion.png)
+
 ## Architecture
 
 | Projet | Rôle |
