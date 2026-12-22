@@ -127,7 +127,10 @@ Vérifications manuelles dans le navigateur :
 - Emprunt depuis cette fiche : stock passé de 3 à 2
 - Recherche sans correspondance : aucun livre recommandé
 
-Implémentés mais **pas encore validés** : retour d’un livre, remontée du stock et ensemble des autorisations par rôle.
+- Retour d’un livre enregistré par le Bibliothecaire : stock rétabli
+- Compte Membre : pages de gestion et d’administration inaccessibles dans l’interface
+
+Pas encore validé : le contrôle des autorisations par des appels directs à l’API.
 
 ## Module IA : fonctionnement et limites
 
