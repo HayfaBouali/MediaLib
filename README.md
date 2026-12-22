@@ -129,8 +129,7 @@ Vérifications manuelles dans le navigateur :
 
 - Retour d’un livre enregistré par le Bibliothecaire : stock rétabli
 - Compte Membre : pages de gestion et d’administration inaccessibles dans l’interface
-
-Pas encore validé : le contrôle des autorisations par des appels directs à l’API.
+- Autorisations vérifiées aussi par des appels directs à l’API
 
 ## Module IA : fonctionnement et limites
 
