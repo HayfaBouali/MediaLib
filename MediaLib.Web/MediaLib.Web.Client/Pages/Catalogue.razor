@@ -1,0 +1,227 @@
+﻿@page "/catalogue"
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+
+<PageTitle>Catalogue - MediaLib</PageTitle>
+
+<h1>Catalogue</h1>
+
+<form class="row g-3 align-items-end mb-4"
+      @onsubmit="AppliquerFiltresAsync"
+      @onsubmit:preventDefault="true">
+    <div class="col-md-4">
+        <label for="recherche" class="form-label">Titre ou auteur</label>
+        <input id="recherche"
+               class="form-control"
+               type="search"
+               maxlength="100"
+               placeholder="Ex. Victor Hugo"
+               @bind="recherche" />
+    </div>
+
+    <div class="col-md-3">
+        <label for="categorie" class="form-label">Catégorie</label>
+        <select id="categorie" class="form-select" @bind="categorieId">
+            <option value="">Toutes les catégories</option>
+            @foreach (var categorie in categories)
+            {
+                <option value="@categorie.Id">@categorie.Libelle</option>
+            }
+        </select>
+    </div>
+
+    <div class="col-md-3">
+        <label for="tri" class="form-label">Trier par</label>
+        <select id="tri" class="form-select" @bind="tri">
+            <option value="titre">Titre : A à Z</option>
+            <option value="titre_desc">Titre : Z à A</option>
+            <option value="annee">Année : de la plus ancienne à la plus récente</option>
+            <option value="annee_desc">Année : de la plus récente à la plus ancienne</option>
+        </select>
+    </div>
+
+    <div class="col-md-2">
+        <button type="submit" class="btn btn-primary" disabled="@chargement">
+            Rechercher
+        </button>
+    </div>
+</form>
+
+@if (erreurCategories is not null)
+{
+    <div class="alert alert-warning" role="alert">@erreurCategories</div>
+}
+
+@if (chargement)
+{
+    <p role="status">Chargement des livres…</p>
+}
+else if (erreurLivres is not null)
+{
+    <div class="alert alert-danger" role="alert">@erreurLivres</div>
+}
+else if (resultat is { } catalogue)
+{
+    <p>@catalogue.TotalElements livre(s) trouvé(s).</p>
+
+    @if (catalogue.Elements.Count == 0)
+    {
+        <p>Aucun livre ne correspond à ces critères.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th scope="col">Titre</th>
+                        <th scope="col">Auteur</th>
+                        <th scope="col">Catégorie</th>
+                        <th scope="col">Année</th>
+                        <th scope="col">Disponibles</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var livre in catalogue.Elements)
+                    {
+                        <tr>
+                            <td><a href="@($"/catalogue/{livre.Id}")">@livre.Titre</a></td>
+                            <td>@livre.Auteur</td>
+                            <td>@livre.Categorie</td>
+                            <td>@livre.AnneePublication</td>
+                            <td>@livre.NombreDisponibles</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @if (NombrePages > 1)
+    {
+        <nav aria-label="Pagination du catalogue" class="d-flex align-items-center gap-3">
+            <button type="button"
+                    class="btn btn-outline-primary"
+                    disabled="@(chargement || catalogue.Page <= 1)"
+                    @onclick="PagePrecedenteAsync">
+                Précédent
+            </button>
+
+            <span>Page @catalogue.Page sur @NombrePages</span>
+
+            <button type="button"
+                    class="btn btn-outline-primary"
+                    disabled="@(chargement || catalogue.Page >= NombrePages)"
+                    @onclick="PageSuivanteAsync">
+                Suivant
+            </button>
+        </nav>
+    }
+}
+
+@code {
+    private const int TaillePage = 10;
+
+    private List<CategorieDto> categories = new();
+    private PageResultat<LivreListeDto>? resultat;
+    private string? erreurCategories;
+    private string? erreurLivres;
+    private bool chargement = true;
+
+    private string recherche = string.Empty;
+    private int? categorieId;
+    private string tri = "titre";
+
+    // La pagination conserve les derniers filtres soumis.
+    private string rechercheAppliquee = string.Empty;
+    private int? categorieAppliquee;
+    private string triApplique = "titre";
+
+    private int NombrePages => resultat is { TaillePage: > 0 } catalogue
+        ? (int)Math.Ceiling((double)catalogue.TotalElements / catalogue.TaillePage)
+        : 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            categories = await Api.GetFromJsonAsync<List<CategorieDto>>("api/categories")
+                ?? new List<CategorieDto>();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreurCategories = "Les catégories sont indisponibles. La recherche reste utilisable.";
+        }
+
+        await ChargerLivresAsync(1);
+    }
+
+    private Task AppliquerFiltresAsync()
+    {
+        if (chargement)
+        {
+            return Task.CompletedTask;
+        }
+
+        rechercheAppliquee = recherche.Trim();
+        categorieAppliquee = categorieId;
+        triApplique = tri;
+
+        return ChargerLivresAsync(1);
+    }
+
+    private Task PagePrecedenteAsync() =>
+        !chargement && resultat is { Page: > 1 } catalogue
+            ? ChargerLivresAsync(catalogue.Page - 1)
+            : Task.CompletedTask;
+
+    private Task PageSuivanteAsync() =>
+        !chargement && resultat is { } catalogue && catalogue.Page < NombrePages
+            ? ChargerLivresAsync(catalogue.Page + 1)
+            : Task.CompletedTask;
+
+    private async Task ChargerLivresAsync(int page)
+    {
+        chargement = true;
+        erreurLivres = null;
+
+        var url = $"api/livres?page={page}&taillePage={TaillePage}"
+            + $"&tri={Uri.EscapeDataString(triApplique)}";
+
+        if (!string.IsNullOrWhiteSpace(rechercheAppliquee))
+        {
+            url += $"&recherche={Uri.EscapeDataString(rechercheAppliquee)}";
+        }
+
+        if (categorieAppliquee.HasValue)
+        {
+            url += $"&categorieId={categorieAppliquee.Value}";
+        }
+
+        try
+        {
+            resultat = await Api.GetFromJsonAsync<PageResultat<LivreListeDto>>(url);
+
+            if (resultat is null)
+            {
+                erreurLivres = "L’API a renvoyé une réponse vide.";
+            }
+        }
+        catch (HttpRequestException)
+        {
+            erreurLivres = "Impossible de charger les livres. Vérifie que l’API est démarrée.";
+        }
+        catch (JsonException)
+        {
+            erreurLivres = "La réponse de l’API ne correspond pas au format du catalogue.";
+        }
+        finally
+        {
+            chargement = false;
+        }
+    }
+}

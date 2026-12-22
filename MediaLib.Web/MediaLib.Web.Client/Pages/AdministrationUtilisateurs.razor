@@ -1,0 +1,400 @@
+﻿@page "/administration/utilisateurs"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Security.Claims
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+@inject AuthenticationStateProvider EtatAuthentification
+
+<PageTitle>Administration des utilisateurs - MediaLib</PageTitle>
+
+<h1>Administration des utilisateurs</h1>
+
+<AuthorizeView Roles="Admin">
+    <Authorizing>
+        <p role="status">Vérification des droits…</p>
+    </Authorizing>
+
+    <NotAuthorized Context="etat">
+        <p>Cette page est réservée aux administrateurs.</p>
+
+        @if (etat.User.Identity?.IsAuthenticated != true)
+        {
+            <a href="/connexion" class="btn btn-outline-primary">Se connecter</a>
+        }
+    </NotAuthorized>
+
+    <Authorized>
+        @if (erreur is not null)
+        {
+            <div class="alert alert-danger" role="alert">@erreur</div>
+        }
+
+        @if (succes is not null)
+        {
+            <div class="alert alert-success" role="status">@succes</div>
+        }
+
+        @if (comptePourRole is { } cibleRole)
+        {
+            <section class="border rounded p-3 mb-3">
+                <h2 class="h5">Modifier le rôle de @cibleRole.Prenom @cibleRole.Nom</h2>
+
+                <label for="nouveau-role" class="form-label">Nouveau rôle</label>
+                <select id="nouveau-role" class="form-select mb-3"
+                        disabled="@occupe" @bind="roleChoisi">
+                    <option value="Membre">Membre</option>
+                    <option value="Bibliothecaire">Bibliothécaire</option>
+                    <option value="Admin">Administrateur</option>
+                </select>
+
+                <button type="button" class="btn btn-primary" disabled="@occupe"
+                        @onclick="EnregistrerRoleAsync">
+                    Enregistrer le rôle
+                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@occupe"
+                        @onclick="AnnulerAction">
+                    Annuler
+                </button>
+            </section>
+        }
+
+        @if (comptePourStatut is { } cibleStatut)
+        {
+            <div class="alert alert-warning">
+                <p>
+                    @(cibleStatut.EstActif ? "Désactiver" : "Réactiver")
+                    le compte de <strong>@cibleStatut.Prenom @cibleStatut.Nom</strong> ?
+                </p>
+
+                @if (cibleStatut.EstActif)
+                {
+                    <p>Le compte ne pourra plus se connecter et ses jetons de renouvellement seront révoqués.</p>
+                }
+
+                <button type="button" class="btn btn-primary" disabled="@occupe"
+                        @onclick="EnregistrerStatutAsync">
+                    Confirmer
+                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@occupe"
+                        @onclick="AnnulerAction">
+                    Annuler
+                </button>
+            </div>
+        }
+
+        @if (occupe)
+        {
+            <p role="status">Opération en cours…</p>
+        }
+
+        @if (resultat is { } comptes)
+        {
+            <p>@comptes.TotalElements compte(s).</p>
+
+            @if (comptes.Elements.Count == 0)
+            {
+                <p>Aucun compte sur cette page.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table align-middle">
+                        <thead>
+                            <tr>
+                                <th scope="col">Utilisateur</th>
+                                <th scope="col">E-mail</th>
+                                <th scope="col">Rôles</th>
+                                <th scope="col">Statut</th>
+                                <th scope="col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var compte in comptes.Elements)
+                            {
+                                <tr @key="compte.Id">
+                                    <td>@compte.Prenom @compte.Nom</td>
+                                    <td>@compte.Email</td>
+                                    <td>@string.Join(", ", compte.Roles)</td>
+                                    <td>
+                                        @if (compte.EstActif)
+                                        {
+                                            <span class="badge bg-success">Actif</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-secondary">Désactivé</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (compte.Id == monId)
+                                        {
+                                            <span class="text-muted">Ton compte</span>
+                                        }
+                                        else
+                                        {
+                                            <div class="d-flex flex-wrap gap-2">
+                                                <button type="button" class="btn btn-sm btn-outline-primary"
+                                                        disabled="@occupe"
+                                                        @onclick="() => ChoisirComptePourRole(compte)">
+                                                    Changer le rôle
+                                                </button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary"
+                                                        disabled="@occupe"
+                                                        @onclick="() => ChoisirComptePourStatut(compte)">
+                                                    @(compte.EstActif ? "Désactiver" : "Réactiver")
+                                                </button>
+                                            </div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (NombrePages > 1)
+            {
+                <nav class="d-flex align-items-center gap-3" aria-label="Pages des utilisateurs">
+                    <button type="button" class="btn btn-outline-primary"
+                            disabled="@(occupe || comptes.Page <= 1)"
+                            @onclick="() => ChangerPageAsync(comptes.Page - 1)">
+                        Précédent
+                    </button>
+                    <span>Page @comptes.Page sur @NombrePages</span>
+                    <button type="button" class="btn btn-outline-primary"
+                            disabled="@(occupe || comptes.Page >= NombrePages)"
+                            @onclick="() => ChangerPageAsync(comptes.Page + 1)">
+                        Suivant
+                    </button>
+                </nav>
+            }
+        }
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private const int TaillePage = 20;
+
+    private PageResultat<UtilisateurAdminDto>? resultat;
+    private UtilisateurAdminDto? comptePourRole;
+    private UtilisateurAdminDto? comptePourStatut;
+    private string? monId;
+    private string roleChoisi = "Membre";
+    private string? erreur;
+    private string? succes;
+    private bool occupe;
+
+    private int NombrePages => resultat is { TaillePage: > 0 } page
+        ? (int)Math.Ceiling((double)page.TotalElements / page.TaillePage)
+        : 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var etat = await EtatAuthentification.GetAuthenticationStateAsync();
+
+        if (etat.User.IsInRole("Admin"))
+        {
+            monId = etat.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            await ChangerPageAsync(1);
+        }
+    }
+
+    private async Task ChangerPageAsync(int page)
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        occupe = true;
+        erreur = null;
+        succes = null;
+        AnnulerAction();
+
+        try
+        {
+            await ChargerComptesAsync(page);
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private async Task ChargerComptesAsync(int page)
+    {
+        var jeton = Session.AccessToken;
+
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            resultat = null;
+            return;
+        }
+
+        try
+        {
+            using var requete = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"api/admin/utilisateurs?page={page}&taillePage={TaillePage}");
+
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (!reponse.IsSuccessStatusCode)
+            {
+                resultat = null;
+                await AfficherErreurAsync(reponse, jeton);
+                return;
+            }
+
+            resultat = await reponse.Content
+                .ReadFromJsonAsync<PageResultat<UtilisateurAdminDto>>();
+
+            if (resultat is null)
+            {
+                erreur = "L’API n’a pas renvoyé la liste des utilisateurs.";
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            resultat = null;
+            erreur = "Impossible de charger la liste des utilisateurs.";
+        }
+    }
+
+    private void ChoisirComptePourRole(UtilisateurAdminDto compte)
+    {
+        AnnulerAction();
+        erreur = null;
+        succes = null;
+        comptePourRole = compte;
+        roleChoisi = compte.Roles.FirstOrDefault() ?? "Membre";
+    }
+
+    private void ChoisirComptePourStatut(UtilisateurAdminDto compte)
+    {
+        AnnulerAction();
+        erreur = null;
+        succes = null;
+        comptePourStatut = compte;
+    }
+
+    private void AnnulerAction()
+    {
+        comptePourRole = null;
+        comptePourStatut = null;
+    }
+
+    private Task EnregistrerRoleAsync() =>
+        comptePourRole is { } compte
+            ? ModifierCompteAsync(compte.Id, "role",
+                new RoleModificationRequest { Role = roleChoisi },
+                "Rôle mis à jour.")
+            : Task.CompletedTask;
+
+    private Task EnregistrerStatutAsync() =>
+        comptePourStatut is { } compte
+            ? ModifierCompteAsync(compte.Id, "statut",
+                new StatutUtilisateurRequest { EstActif = !compte.EstActif },
+                compte.EstActif ? "Compte désactivé." : "Compte réactivé.")
+            : Task.CompletedTask;
+
+    private async Task ModifierCompteAsync<T>(
+        string id, string action, T demande, string confirmation)
+    {
+        var jeton = Session.AccessToken;
+
+        if (occupe || string.IsNullOrWhiteSpace(jeton) || id == monId)
+        {
+            return;
+        }
+
+        occupe = true;
+        erreur = null;
+        succes = null;
+
+        try
+        {
+            using var requete = new HttpRequestMessage(
+                HttpMethod.Put, $"api/admin/utilisateurs/{Uri.EscapeDataString(id)}/{action}");
+
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+            requete.Content = JsonContent.Create(demande);
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (!reponse.IsSuccessStatusCode)
+            {
+                await AfficherErreurAsync(reponse, jeton);
+                return;
+            }
+
+            succes = confirmation;
+            AnnulerAction();
+            await ChargerComptesAsync(resultat?.Page ?? 1);
+        }
+        catch (HttpRequestException)
+        {
+            erreur = "Impossible de vérifier le résultat. Recharge la liste avant de réessayer.";
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private async Task AfficherErreurAsync(HttpResponseMessage reponse, string jeton)
+    {
+        switch (reponse.StatusCode)
+        {
+            case HttpStatusCode.Unauthorized:
+                if (Session.AccessToken == jeton)
+                {
+                    Session.Fermer();
+                }
+
+                erreur = "Session expirée. Reconnecte-toi.";
+                break;
+
+            case HttpStatusCode.Forbidden:
+                erreur = "Ton compte n’a plus accès à cette opération.";
+                break;
+
+            case HttpStatusCode.NotFound:
+                erreur = "Ce compte n’existe plus.";
+                break;
+
+            case HttpStatusCode.BadRequest:
+            case HttpStatusCode.Conflict:
+                try
+                {
+                    var probleme = await reponse.Content.ReadFromJsonAsync<ProblemeApi>();
+                    erreur = probleme?.Title ?? "L’API a refusé cette modification.";
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    erreur = "L’API a refusé cette modification.";
+                }
+                break;
+
+            default:
+                erreur = "L’opération n’a pas pu être effectuée.";
+                break;
+        }
+    }
+
+    private sealed class ProblemeApi
+    {
+        public string? Title { get; set; }
+    }
+}

@@ -1,0 +1,151 @@
+﻿@page "/inscription"
+@using System.Net
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+
+<PageTitle>Inscription - MediaLib</PageTitle>
+
+<h1>Inscription</h1>
+
+@if (inscriptionReussie)
+{
+    <div class="alert alert-success" role="status">
+        Ton compte a été créé avec succès.
+    </div>
+
+    <a href="/catalogue" class="btn btn-primary">Retour au catalogue</a>
+}
+else
+{
+    <p>Crée un compte membre pour pouvoir emprunter des livres.</p>
+
+    @if (erreurs.Count > 0)
+    {
+        <div class="alert alert-danger" role="alert">
+            <ul class="mb-0">
+                @foreach (var erreur in erreurs)
+                {
+                    <li>@erreur</li>
+                }
+            </ul>
+        </div>
+    }
+
+    <EditForm Model="demande"
+              OnValidSubmit="InscrireAsync"
+              FormName="Inscription"
+              class="col-md-6">
+        <DataAnnotationsValidator />
+
+        <fieldset disabled="@envoi">
+            <div class="mb-3">
+                <label for="nom" class="form-label">Nom</label>
+                <InputText id="nom" class="form-control"
+                           autocomplete="family-name" @bind-Value="demande.Nom" />
+                <ValidationMessage For="@(() => demande.Nom)" />
+            </div>
+
+            <div class="mb-3">
+                <label for="prenom" class="form-label">Prénom</label>
+                <InputText id="prenom" class="form-control"
+                           autocomplete="given-name" @bind-Value="demande.Prenom" />
+                <ValidationMessage For="@(() => demande.Prenom)" />
+            </div>
+
+            <div class="mb-3">
+                <label for="email" class="form-label">Adresse e-mail</label>
+                <InputText id="email" class="form-control" type="email"
+                           autocomplete="email" @bind-Value="demande.Email" />
+                <ValidationMessage For="@(() => demande.Email)" />
+            </div>
+
+            <div class="mb-3">
+                <label for="mot-de-passe" class="form-label">Mot de passe</label>
+                <InputText id="mot-de-passe" class="form-control" type="password"
+                           autocomplete="new-password" @bind-Value="demande.MotDePasse" />
+                <div class="form-text">Au moins 8 caractères, une majuscule et un chiffre.</div>
+                <ValidationMessage For="@(() => demande.MotDePasse)" />
+            </div>
+
+            <button type="submit" class="btn btn-primary">
+                @(envoi ? "Création du compte…" : "Créer mon compte")
+            </button>
+        </fieldset>
+    </EditForm>
+}
+
+@code {
+    private readonly InscriptionRequest demande = new();
+    private readonly List<string> erreurs = new();
+    private bool envoi;
+    private bool inscriptionReussie;
+
+    private async Task InscrireAsync()
+    {
+        if (envoi)
+        {
+            return;
+        }
+
+        erreurs.Clear();
+        envoi = true;
+
+        try
+        {
+            using var reponse = await Api.PostAsJsonAsync("api/auth/inscription", demande);
+
+            if (reponse.StatusCode == HttpStatusCode.Created)
+            {
+                inscriptionReussie = true;
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.BadRequest)
+            {
+                var details = await reponse.Content.ReadFromJsonAsync<ErreursValidation>();
+
+                if (details?.Errors is { Count: > 0 } erreursApi)
+                {
+                    erreurs.AddRange(erreursApi.Values.SelectMany(messages => messages));
+                }
+                else
+                {
+                    erreurs.Add("Vérifie les informations saisies.");
+                }
+
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                erreurs.Add("Trop de tentatives. Attends un peu avant de réessayer.");
+                return;
+            }
+
+            erreurs.Add("Impossible de créer le compte pour le moment.");
+        }
+        catch (HttpRequestException)
+        {
+            erreurs.Add("Impossible de joindre l’API. Vérifie qu’elle est démarrée.");
+        }
+        catch (JsonException)
+        {
+            erreurs.Add("Impossible de lire la réponse de l’API.");
+        }
+        finally
+        {
+            demande.MotDePasse = string.Empty;
+            envoi = false;
+        }
+    }
+
+    private sealed class ErreursValidation
+    {
+        public Dictionary<string, string[]>? Errors { get; set; }
+    }
+}

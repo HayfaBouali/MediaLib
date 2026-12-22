@@ -1,0 +1,252 @@
+﻿@page "/catalogue/{Id:int}"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+
+<PageTitle>@(livre?.Titre ?? "Fiche du livre") - MediaLib</PageTitle>
+
+<a href="/catalogue" class="btn btn-outline-secondary mb-3">
+    Retour au catalogue
+</a>
+
+@if (succesEmprunt is not null)
+{
+    <div class="alert alert-success" role="status">@succesEmprunt</div>
+}
+
+@if (erreurEmprunt is not null)
+{
+    <div class="alert alert-danger" role="alert">@erreurEmprunt</div>
+}
+
+@if (chargement)
+{
+    <p role="status">Chargement de la fiche…</p>
+}
+else if (messageErreur is not null)
+{
+    <div class="alert alert-warning" role="alert">@messageErreur</div>
+}
+else if (livre is { } fiche)
+{
+    <h1>@fiche.Titre</h1>
+
+    <dl class="row">
+        <dt class="col-sm-4">Auteur</dt>
+        <dd class="col-sm-8">@fiche.Auteur</dd>
+
+        <dt class="col-sm-4">Catégorie</dt>
+        <dd class="col-sm-8">@fiche.Categorie</dd>
+
+        <dt class="col-sm-4">ISBN</dt>
+        <dd class="col-sm-8">@fiche.Isbn</dd>
+
+        <dt class="col-sm-4">Année de publication</dt>
+        <dd class="col-sm-8">@fiche.AnneePublication</dd>
+
+        <dt class="col-sm-4">Disponibilité</dt>
+        <dd class="col-sm-8">
+            @if (fiche.NombreDisponibles > 0)
+            {
+                <span class="badge bg-success">
+                    @fiche.NombreDisponibles sur @fiche.NombreExemplaires disponible(s)
+                </span>
+            }
+            else
+            {
+                <span class="badge bg-secondary">Aucun exemplaire disponible</span>
+            }
+        </dd>
+    </dl>
+
+    <h2 class="h4">Résumé</h2>
+    <p>@fiche.Resume</p>
+
+    <AuthorizeView Roles="Membre,Bibliothecaire,Admin">
+        <Authorized>
+            <button type="button"
+                    class="btn btn-primary"
+                    disabled="@(empruntEnCours || fiche.NombreDisponibles <= 0)"
+                    @onclick="EmprunterAsync">
+                @(empruntEnCours ? "Enregistrement…" : "Emprunter")
+            </button>
+        </Authorized>
+        <NotAuthorized Context="etat">
+            @if (etat.User.Identity?.IsAuthenticated == true)
+            {
+                <p>Ton compte n’a pas le droit d’emprunter.</p>
+            }
+            else
+            {
+                <a href="/connexion" class="btn btn-outline-primary">
+                    Se connecter pour emprunter
+                </a>
+            }
+        </NotAuthorized>
+        <Authorizing>
+            <p role="status">Vérification de la connexion…</p>
+        </Authorizing>
+    </AuthorizeView>
+}
+
+@code {
+    [Parameter]
+    public int Id { get; set; }
+
+    private LivreDetailDto? livre;
+    private string? messageErreur;
+    private string? erreurEmprunt;
+    private string? succesEmprunt;
+    private bool chargement = true;
+    private bool empruntEnCours;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        erreurEmprunt = null;
+        succesEmprunt = null;
+
+        await ChargerFicheAsync();
+    }
+
+    private async Task ChargerFicheAsync()
+    {
+        chargement = true;
+        livre = null;
+        messageErreur = null;
+
+        try
+        {
+            if (Id <= 0)
+            {
+                messageErreur = "L’identifiant du livre est invalide.";
+                return;
+            }
+
+            using var reponse = await Api.GetAsync($"api/livres/{Id}");
+
+            if (reponse.StatusCode == HttpStatusCode.NotFound)
+            {
+                messageErreur = "Ce livre n’existe pas ou a été retiré du catalogue.";
+                return;
+            }
+
+            reponse.EnsureSuccessStatusCode();
+            livre = await reponse.Content.ReadFromJsonAsync<LivreDetailDto>();
+
+            if (livre is null)
+            {
+                messageErreur = "L’API a renvoyé une fiche vide.";
+            }
+        }
+        catch (HttpRequestException)
+        {
+            messageErreur = "Impossible de charger la fiche. Vérifie que l’API est démarrée.";
+        }
+        catch (JsonException)
+        {
+            messageErreur = "La réponse de l’API ne correspond pas au format de la fiche.";
+        }
+        finally
+        {
+            chargement = false;
+        }
+    }
+
+    private async Task EmprunterAsync()
+    {
+        if (empruntEnCours || livre is not { NombreDisponibles: > 0 } fiche)
+        {
+            return;
+        }
+
+        erreurEmprunt = null;
+        succesEmprunt = null;
+
+        var jeton = Session.AccessToken;
+
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            erreurEmprunt = "Connecte-toi pour emprunter ce livre.";
+            return;
+        }
+
+        empruntEnCours = true;
+
+        try
+        {
+            using var requete = new HttpRequestMessage(HttpMethod.Post, "api/emprunts");
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+            requete.Content = JsonContent.Create(new EmpruntCreationRequest
+            {
+                LivreId = fiche.Id
+            });
+
+            using var reponse = await Api.SendAsync(requete);
+
+            switch (reponse.StatusCode)
+            {
+                case HttpStatusCode.Created:
+                    succesEmprunt = "Emprunt enregistré.";
+                    await ChargerFicheAsync();
+                    break;
+
+                case HttpStatusCode.Unauthorized:
+                    if (Session.AccessToken == jeton)
+                    {
+                        Session.Fermer();
+                    }
+
+                    erreurEmprunt = "Session expirée ou indisponible. Reconnecte-toi.";
+                    break;
+
+                case HttpStatusCode.Forbidden:
+                    erreurEmprunt = "Ton compte n’a pas le droit d’emprunter.";
+                    break;
+
+                case HttpStatusCode.NotFound:
+                    erreurEmprunt = "Ce livre n’est plus dans le catalogue.";
+                    await ChargerFicheAsync();
+                    break;
+
+                case HttpStatusCode.Conflict:
+                    var probleme = await reponse.Content.ReadFromJsonAsync<ProblemeApi>();
+
+                    erreurEmprunt = probleme?.Title
+                        ?? "L’emprunt ne peut pas être enregistré pour le moment.";
+
+                    await ChargerFicheAsync();
+                    break;
+
+                default:
+                    erreurEmprunt = "Impossible d’enregistrer l’emprunt pour le moment.";
+                    break;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            erreurEmprunt = "Impossible de vérifier le résultat de l’emprunt. "
+                + "Vérifie ta connexion avant de réessayer.";
+        }
+        catch (JsonException)
+        {
+            erreurEmprunt = "Impossible de lire la réponse de l’API.";
+        }
+        finally
+        {
+            empruntEnCours = false;
+        }
+    }
+
+    private sealed class ProblemeApi
+    {
+        public string? Title { get; set; }
+    }
+}

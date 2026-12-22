@@ -1,0 +1,135 @@
+﻿@page "/connexion"
+@using System.Net
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+
+<PageTitle>Connexion - MediaLib</PageTitle>
+
+<h1>Connexion</h1>
+
+@if (connexionReussie)
+{
+    <div class="alert alert-success" role="status">
+        Connexion réussie.
+    </div>
+
+    <a href="/profil" class="btn btn-primary">Voir mon profil</a>
+}
+else
+{
+    @if (messageErreur is not null)
+    {
+        <div class="alert alert-danger" role="alert">@messageErreur</div>
+    }
+
+    <EditForm Model="demande"
+              OnValidSubmit="ConnecterAsync"
+              FormName="Connexion"
+              class="col-md-6">
+        <DataAnnotationsValidator />
+
+        <fieldset disabled="@envoi">
+            <div class="mb-3">
+                <label for="email-connexion" class="form-label">Adresse e-mail</label>
+                <InputText id="email-connexion"
+                           class="form-control"
+                           type="email"
+                           autocomplete="username"
+                           @bind-Value="demande.Email" />
+                <ValidationMessage For="@(() => demande.Email)" />
+            </div>
+
+            <div class="mb-3">
+                <label for="mot-de-passe-connexion" class="form-label">Mot de passe</label>
+                <InputText id="mot-de-passe-connexion"
+                           class="form-control"
+                           type="password"
+                           autocomplete="current-password"
+                           @bind-Value="demande.MotDePasse" />
+                <ValidationMessage For="@(() => demande.MotDePasse)" />
+            </div>
+
+            <button type="submit" class="btn btn-primary">
+                @(envoi ? "Connexion…" : "Se connecter")
+            </button>
+
+            <a href="/inscription" class="btn btn-link">Créer un compte</a>
+        </fieldset>
+    </EditForm>
+}
+
+@code {
+    private readonly ConnexionRequest demande = new();
+    private string? messageErreur;
+    private bool envoi;
+    private bool connexionReussie;
+
+    private async Task ConnecterAsync()
+    {
+        if (envoi)
+        {
+            return;
+        }
+
+        messageErreur = null;
+        envoi = true;
+
+        try
+        {
+            using var reponse = await Api.PostAsJsonAsync("api/auth/connexion", demande);
+
+            if (reponse.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                messageErreur = "Identifiants invalides ou compte indisponible.";
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                messageErreur = "Trop de tentatives. Attends un peu avant de réessayer.";
+                return;
+            }
+
+            if (!reponse.IsSuccessStatusCode)
+            {
+                messageErreur = "Impossible de se connecter pour le moment.";
+                return;
+            }
+
+            var jetons = await reponse.Content.ReadFromJsonAsync<ConnexionReponse>();
+
+            if (jetons is null
+                || string.IsNullOrWhiteSpace(jetons.AccessToken)
+                || string.IsNullOrWhiteSpace(jetons.RefreshToken)
+                || !string.Equals(jetons.TokenType, "Bearer", StringComparison.OrdinalIgnoreCase)
+                || jetons.ExpiresIn <= 0)
+            {
+                messageErreur = "La réponse de connexion est incomplète.";
+                return;
+            }
+
+            Session.Ouvrir(jetons);
+            connexionReussie = true;
+        }
+        catch (HttpRequestException)
+        {
+            messageErreur = "Impossible de joindre l’API. Vérifie qu’elle est démarrée.";
+        }
+        catch (JsonException)
+        {
+            messageErreur = "Impossible de lire la réponse de connexion.";
+        }
+        finally
+        {
+            demande.MotDePasse = string.Empty;
+            envoi = false;
+        }
+    }
+}

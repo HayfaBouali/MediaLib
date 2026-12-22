@@ -1,0 +1,312 @@
+﻿@page "/suivi-emprunts"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+@inject AuthenticationStateProvider EtatAuthentification
+
+<PageTitle>Suivi des emprunts - MediaLib</PageTitle>
+
+<h1>Suivi des emprunts</h1>
+
+<AuthorizeView Roles="Bibliothecaire,Admin">
+    <Authorized>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <button type="button"
+                    class="@ClasseFiltre("tous")"
+                    disabled="@OperationEnCours"
+                    @onclick='() => ChangerFiltreAsync("tous")'>
+                Tous
+            </button>
+
+            <button type="button"
+                    class="@ClasseFiltre("enCours")"
+                    disabled="@OperationEnCours"
+                    @onclick='() => ChangerFiltreAsync("enCours")'>
+                En cours
+            </button>
+
+            <button type="button"
+                    class="@ClasseFiltre("enRetard")"
+                    disabled="@OperationEnCours"
+                    @onclick='() => ChangerFiltreAsync("enRetard")'>
+                En retard
+            </button>
+        </div>
+
+        @if (messageSucces is not null)
+        {
+            <div class="alert alert-success" role="status">@messageSucces</div>
+        }
+
+        @if (messageErreur is not null)
+        {
+            <div class="alert alert-danger" role="alert">@messageErreur</div>
+        }
+
+        @if (chargement)
+        {
+            <p role="status">Chargement des emprunts…</p>
+        }
+        else if (emprunts.Count == 0 && messageErreur is null)
+        {
+            <p>Aucun emprunt ne correspond à ce filtre.</p>
+        }
+        else if (emprunts.Count > 0)
+        {
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead>
+                        <tr>
+                            <th scope="col">Livre</th>
+                            <th scope="col">Emprunteur</th>
+                            <th scope="col">Retour prévu</th>
+                            <th scope="col">Statut</th>
+                            <th scope="col">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var emprunt in emprunts)
+                        {
+                            <tr @key="emprunt.Id">
+                                <td>
+                                    <a href="@($"/catalogue/{emprunt.LivreId}")">
+                                        @emprunt.TitreLivre
+                                    </a>
+                                </td>
+                                <td>@emprunt.PrenomEmprunteur @emprunt.NomEmprunteur</td>
+                                <td>@emprunt.DateRetourPrevue.ToString("dd/MM/yyyy")</td>
+                                <td>
+                                    @if (emprunt.DateRetourEffective is { } dateRetour)
+                                    {
+                                        <span class="badge bg-success">
+                                            Rendu le @dateRetour.ToString("dd/MM/yyyy")
+                                        </span>
+                                    }
+                                    else if (emprunt.EnRetard)
+                                    {
+                                        <span class="badge bg-danger">En retard</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge bg-primary">En cours</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (emprunt.DateRetourEffective is null)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-primary"
+                                                disabled="@OperationEnCours"
+                                                @onclick="() => EnregistrerRetourAsync(emprunt.Id)">
+                                            @(retourEnCours == emprunt.Id
+                                                ? "Enregistrement…"
+                                                : "Enregistrer le retour")
+                                        </button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Authorized>
+
+    <NotAuthorized Context="etat">
+        @if (etat.User.Identity?.IsAuthenticated == true)
+        {
+            <div class="alert alert-warning" role="alert">
+                Cette page est réservée aux bibliothécaires et aux administrateurs.
+            </div>
+        }
+        else
+        {
+            <p>Connecte-toi avec un compte du personnel pour accéder au suivi.</p>
+            <a href="/connexion" class="btn btn-primary">Se connecter</a>
+        }
+    </NotAuthorized>
+
+    <Authorizing>
+        <p role="status">Vérification de la connexion…</p>
+    </Authorizing>
+</AuthorizeView>
+
+@code {
+    private List<EmpruntSuiviDto> emprunts = new();
+    private string filtre = "enCours";
+    private string? messageErreur;
+    private string? messageSucces;
+    private bool chargement;
+    private int? retourEnCours;
+
+    private bool OperationEnCours => chargement || retourEnCours.HasValue;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var etat = await EtatAuthentification.GetAuthenticationStateAsync();
+
+        if (etat.User.IsInRole("Bibliothecaire") || etat.User.IsInRole("Admin"))
+        {
+            await ChargerEmpruntsAsync();
+        }
+    }
+
+    private string ClasseFiltre(string valeur) =>
+        filtre == valeur ? "btn btn-primary" : "btn btn-outline-primary";
+
+    private async Task ChangerFiltreAsync(string nouveauFiltre)
+    {
+        if (OperationEnCours)
+        {
+            return;
+        }
+
+        filtre = nouveauFiltre;
+        messageSucces = null;
+        await ChargerEmpruntsAsync();
+    }
+
+    private async Task ChargerEmpruntsAsync()
+    {
+        var jeton = Session.AccessToken;
+
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            return;
+        }
+
+        chargement = true;
+        messageErreur = null;
+        emprunts.Clear();
+
+        try
+        {
+            var url = filtre switch
+            {
+                "enCours" => "api/emprunts?enCours=true",
+                "enRetard" => "api/emprunts?enRetard=true",
+                _ => "api/emprunts"
+            };
+
+            using var requete = new HttpRequestMessage(HttpMethod.Get, url);
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (reponse.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                if (Session.AccessToken == jeton)
+                {
+                    Session.Fermer();
+                }
+
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.Forbidden)
+            {
+                messageErreur = "Ton compte n’a pas accès au suivi des emprunts.";
+                return;
+            }
+
+            reponse.EnsureSuccessStatusCode();
+
+            emprunts = await reponse.Content.ReadFromJsonAsync<List<EmpruntSuiviDto>>()
+                ?? new List<EmpruntSuiviDto>();
+        }
+        catch (HttpRequestException)
+        {
+            messageErreur = "Impossible de charger les emprunts. Vérifie que l’API est démarrée.";
+        }
+        catch (JsonException)
+        {
+            messageErreur = "La réponse de l’API ne correspond pas au format attendu.";
+        }
+        finally
+        {
+            chargement = false;
+        }
+    }
+
+    private async Task EnregistrerRetourAsync(int id)
+    {
+        var jeton = Session.AccessToken;
+
+        if (OperationEnCours || string.IsNullOrWhiteSpace(jeton))
+        {
+            return;
+        }
+
+        retourEnCours = id;
+        messageSucces = null;
+        messageErreur = null;
+
+        try
+        {
+            using var requete = new HttpRequestMessage(
+                HttpMethod.Post, $"api/emprunts/{id}/retour");
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            using var reponse = await Api.SendAsync(requete);
+
+            switch (reponse.StatusCode)
+            {
+                case HttpStatusCode.NoContent:
+                    messageSucces = "Retour enregistré.";
+                    await ChargerEmpruntsAsync();
+                    break;
+
+                case HttpStatusCode.Unauthorized:
+                    if (Session.AccessToken == jeton)
+                    {
+                        Session.Fermer();
+                    }
+                    break;
+
+                case HttpStatusCode.Forbidden:
+                    messageErreur = "Ton compte ne peut pas enregistrer de retour.";
+                    break;
+
+                case HttpStatusCode.NotFound:
+                    messageErreur = "Cet emprunt est introuvable.";
+                    break;
+
+                case HttpStatusCode.Conflict:
+                    var probleme = await reponse.Content.ReadFromJsonAsync<ProblemeApi>();
+                    messageErreur = probleme?.Title
+                        ?? "Le retour n’a pas pu être enregistré.";
+                    break;
+
+                default:
+                    messageErreur = "Impossible d’enregistrer le retour pour le moment.";
+                    break;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            messageErreur = "Impossible de vérifier le résultat du retour. "
+                + "Recharge la liste avant de réessayer.";
+        }
+        catch (JsonException)
+        {
+            messageErreur = "Impossible de lire la réponse de l’API.";
+        }
+        finally
+        {
+            retourEnCours = null;
+        }
+    }
+
+    private sealed class ProblemeApi
+    {
+        public string? Title { get; set; }
+    }
+}

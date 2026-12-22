@@ -1,0 +1,136 @@
+﻿@using System.Net
+@using System.Net.Http.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Routing
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+@inject NavigationManager Navigation
+
+<nav aria-label="Navigation principale" class="nav nav-pills flex-column gap-1 p-2">
+    <NavLink href="/" Match="NavLinkMatch.All" class="nav-link text-white">
+        Accueil
+    </NavLink>
+
+    <NavLink href="/catalogue" class="nav-link text-white">
+        Catalogue
+    </NavLink>
+
+    <AuthorizeView>
+        <Authorized>
+            <NavLink href="/profil" class="nav-link text-white">
+                Mon profil
+            </NavLink>
+
+            <NavLink href="/mes-emprunts" class="nav-link text-white">
+                Mes emprunts
+            </NavLink>
+        </Authorized>
+
+        <NotAuthorized>
+            <NavLink href="/connexion" class="nav-link text-white">
+                Connexion
+            </NavLink>
+
+            <NavLink href="/inscription" class="nav-link text-white">
+                Inscription
+            </NavLink>
+        </NotAuthorized>
+    </AuthorizeView>
+
+    <AuthorizeView Roles="Bibliothecaire,Admin">
+        <Authorized>
+            <NavLink href="/suivi-emprunts" class="nav-link text-white">
+                Suivi des emprunts
+            </NavLink>
+            <NavLink href="/recommandations" class="nav-link text-white">
+                Trouver un livre avec l’IA
+            </NavLink>
+
+            <NavLink href="/gestion/livres" class="nav-link text-white">
+                Gérer les livres
+            </NavLink>
+
+            <NavLink href="/gestion/auteurs" class="nav-link text-white">
+                Gérer les auteurs
+            </NavLink>
+
+            <NavLink href="/gestion/categories" class="nav-link text-white">
+                Gérer les catégories
+            </NavLink>
+        </Authorized>
+    </AuthorizeView>
+
+    <AuthorizeView Roles="Admin">
+        <Authorized>
+            <NavLink href="/administration/utilisateurs" class="nav-link text-white">
+                Administration
+            </NavLink>
+        </Authorized>
+    </AuthorizeView>
+
+    <AuthorizeView>
+        <Authorized>
+            <button type="button"
+                    class="btn btn-sm btn-outline-light mt-3"
+                    disabled="@deconnexionEnCours"
+                    @onclick="DeconnecterAsync">
+                @(deconnexionEnCours ? "Déconnexion…" : "Se déconnecter")
+            </button>
+        </Authorized>
+    </AuthorizeView>
+
+    @if (avertissement is not null)
+    {
+        <p class="small text-white mt-2 mb-0" role="status">@avertissement</p>
+    }
+</nav>
+
+@code {
+    private bool deconnexionEnCours;
+    private string? avertissement;
+
+    private async Task DeconnecterAsync()
+    {
+        if (deconnexionEnCours)
+        {
+            return;
+        }
+
+        deconnexionEnCours = true;
+        avertissement = null;
+
+        var refreshToken = Session.RefreshToken;
+        Session.Fermer();
+
+        // Quitte la page privée sans attendre la réponse de l’API.
+        Navigation.NavigateTo("/catalogue");
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(refreshToken))
+            {
+                using var delai = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+                using var reponse = await Api.PostAsJsonAsync(
+                    "api/auth/deconnexion",
+                    new RefreshRequest { RefreshToken = refreshToken },
+                    delai.Token);
+
+                if (reponse.StatusCode != HttpStatusCode.NoContent)
+                {
+                    avertissement = "Déconnecté dans ce navigateur. Révocation non confirmée par l’API.";
+                }
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            avertissement = "Déconnecté dans ce navigateur. Révocation non confirmée par l’API.";
+        }
+        finally
+        {
+            deconnexionEnCours = false;
+        }
+    }
+}

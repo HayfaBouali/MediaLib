@@ -1,0 +1,7 @@
+﻿@page "/"
+@using MediaLib.Web.Client
+@using Microsoft.AspNetCore.Components.Web
+
+<PageTitle>Accueil - MediaLib</PageTitle>
+
+<AccueilMediaLib @rendermode="@(new InteractiveWebAssemblyRenderMode(prerender: false))" />

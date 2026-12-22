@@ -1,0 +1,95 @@
+﻿@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@inject HttpClient Api
+
+<section class="bg-light border rounded p-4 p-md-5 mb-4">
+    <h1 class="display-5">Bienvenue sur MediaLib</h1>
+    <p class="lead mb-4">
+        Explore les collections de la médiathèque, vérifie la disponibilité
+        des livres et retrouve tes emprunts dans ton espace personnel.
+    </p>
+
+    <a href="/catalogue" class="btn btn-primary">Explorer le catalogue</a>
+</section>
+
+<section aria-labelledby="derniers-livres">
+    <h2 id="derniers-livres" class="h4 mb-3">Derniers livres ajoutés</h2>
+
+    @if (chargement)
+    {
+        <p role="status">Chargement des derniers livres…</p>
+    }
+    else if (erreur is not null)
+    {
+        <div class="alert alert-warning" role="alert">@erreur</div>
+    }
+    else if (livres.Count == 0)
+    {
+        <p>Aucun livre à afficher pour le moment.</p>
+    }
+    else
+    {
+        <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
+            @foreach (var livre in livres)
+            {
+                <div class="col" @key="livre.Id">
+                    <article class="card h-100">
+                        <div class="card-body">
+                            <h3 class="h5 card-title">@livre.Titre</h3>
+                            <p class="card-text mb-2">@livre.Auteur · @livre.Categorie</p>
+
+                            @if (livre.NombreDisponibles > 0)
+                            {
+                                <span class="badge bg-success">
+                                    @livre.NombreDisponibles disponible(s)
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-secondary">Indisponible</span>
+                            }
+                        </div>
+                        <div class="card-footer bg-transparent">
+                            <a href="@($"/catalogue/{livre.Id}")"
+                               class="btn btn-sm btn-outline-primary">
+                                Voir la fiche
+                            </a>
+                        </div>
+                    </article>
+                </div>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private IReadOnlyList<LivreListeDto> livres = Array.Empty<LivreListeDto>();
+    private string? erreur;
+    private bool chargement = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var resultat = await Api.GetFromJsonAsync<PageResultat<LivreListeDto>>(
+                "api/livres?page=1&taillePage=6&tri=ajout_desc");
+
+            if (resultat is null)
+            {
+                erreur = "L’API n’a pas renvoyé la liste des derniers livres.";
+                return;
+            }
+
+            livres = resultat.Elements;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreur = "Les derniers livres sont indisponibles pour le moment.";
+        }
+        finally
+        {
+            chargement = false;
+        }
+    }
+}

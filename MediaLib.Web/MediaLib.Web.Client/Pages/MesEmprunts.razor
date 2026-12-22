@@ -1,0 +1,191 @@
+﻿@page "/mes-emprunts"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+
+<PageTitle>Mes emprunts - MediaLib</PageTitle>
+
+<h1>Mes emprunts</h1>
+
+@if (chargement)
+{
+    <p role="status">Chargement de tes emprunts…</p>
+}
+else if (connexionNecessaire)
+{
+    <div class="alert alert-warning" role="alert">
+        Connecte-toi pour consulter tes emprunts.
+    </div>
+
+    <a href="/connexion" class="btn btn-primary">Se connecter</a>
+}
+else if (messageErreur is not null)
+{
+    <div class="alert alert-danger" role="alert">@messageErreur</div>
+}
+else
+{
+    <h2 class="h4 mt-4">Emprunts en cours</h2>
+
+    @if (empruntsEnCours.Count == 0)
+    {
+        <p>Tu n’as aucun emprunt en cours.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th scope="col">Livre</th>
+                        <th scope="col">Date d’emprunt</th>
+                        <th scope="col">Retour prévu</th>
+                        <th scope="col">Statut</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var emprunt in empruntsEnCours)
+                    {
+                        <tr @key="emprunt.Id">
+                            <td>
+                                <a href="@($"/catalogue/{emprunt.LivreId}")">
+                                    Livre n° @emprunt.LivreId
+                                </a>
+                            </td>
+                            <td>@emprunt.DateEmprunt.ToString("dd/MM/yyyy")</td>
+                            <td>@emprunt.DateRetourPrevue.ToString("dd/MM/yyyy")</td>
+                            <td>
+                                @if (emprunt.DateRetourPrevue < DateTime.UtcNow)
+                                {
+                                    <span class="badge bg-danger">En retard</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-primary">En cours</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <h2 class="h4 mt-4">Historique des retours</h2>
+
+    @if (empruntsRendus.Count == 0)
+    {
+        <p>Tu n’as encore rendu aucun livre.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th scope="col">Livre</th>
+                        <th scope="col">Date d’emprunt</th>
+                        <th scope="col">Date de retour</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var emprunt in empruntsRendus)
+                    {
+                        <tr @key="emprunt.Id">
+                            <td>
+                                <a href="@($"/catalogue/{emprunt.LivreId}")">
+                                    Livre n° @emprunt.LivreId
+                                </a>
+                            </td>
+                            <td>@emprunt.DateEmprunt.ToString("dd/MM/yyyy")</td>
+                            <td>@(emprunt.DateRetourEffective?.ToString("dd/MM/yyyy"))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <a href="/catalogue" class="btn btn-outline-primary">Retour au catalogue</a>
+}
+
+@code {
+    private List<EmpruntDto> empruntsEnCours = new();
+    private List<EmpruntDto> empruntsRendus = new();
+    private bool chargement = true;
+    private bool connexionNecessaire;
+    private string? messageErreur;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var jeton = Session.AccessToken;
+
+            if (string.IsNullOrWhiteSpace(jeton))
+            {
+                connexionNecessaire = true;
+                return;
+            }
+
+            using var requete = new HttpRequestMessage(HttpMethod.Get, "api/emprunts/moi");
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (reponse.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                if (Session.AccessToken == jeton)
+                {
+                    Session.Fermer();
+                }
+
+                connexionNecessaire = true;
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.Forbidden)
+            {
+                messageErreur = "Ton compte n’a pas accès aux emprunts.";
+                return;
+            }
+
+            reponse.EnsureSuccessStatusCode();
+
+            var emprunts = await reponse.Content.ReadFromJsonAsync<List<EmpruntDto>>();
+
+            if (emprunts is null)
+            {
+                messageErreur = "L’API n’a pas renvoyé la liste des emprunts.";
+                return;
+            }
+
+            empruntsEnCours = emprunts
+                .Where(emprunt => emprunt.DateRetourEffective is null)
+                .ToList();
+
+            empruntsRendus = emprunts
+                .Where(emprunt => emprunt.DateRetourEffective is not null)
+                .ToList();
+        }
+        catch (HttpRequestException)
+        {
+            messageErreur = "Impossible de charger les emprunts. Vérifie que l’API est démarrée.";
+        }
+        catch (JsonException)
+        {
+            messageErreur = "La réponse de l’API ne correspond pas au format attendu.";
+        }
+        finally
+        {
+            chargement = false;
+        }
+    }
+}

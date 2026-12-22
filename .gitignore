@@ -1,0 +1,44 @@
+# Visual Studio et fichiers propres à la machine
+.vs/
+*.user
+*.suo
+*.userosscache
+*.userprefs
+
+# Fichiers générés
+[Bb]in/
+[Oo]bj/
+artifacts/
+publish/
+TestResults/
+*.log
+
+# Bases, scripts SQL locaux et sauvegardes
+*.mdf
+*.ldf
+*.ndf
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sql
+*.bak
+*.bacpac
+*.dacpac
+
+# Configuration privée et secrets
+secrets.json
+.env
+.env.*
+!.env.example
+appsettings.*.json
+!appsettings.example.json
+*.pubxml
+*.pfx
+*.p12
+*.key
+# Anciennes migrations hors projet
+/Migrations/
+
+# Requetes de test avec identifiants et jetons
+*.http

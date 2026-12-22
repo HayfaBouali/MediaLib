@@ -1,0 +1,502 @@
+﻿@page "/gestion/livres"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+@inject AuthenticationStateProvider EtatAuthentification
+
+<PageTitle>Gestion des livres - MediaLib</PageTitle>
+
+<h1>Gestion des livres</h1>
+
+<AuthorizeView Roles="Bibliothecaire,Admin">
+    <Authorizing>
+        <p role="status">Vérification des droits…</p>
+    </Authorizing>
+
+    <NotAuthorized>
+        <p>Cette page est réservée aux bibliothécaires et aux administrateurs.</p>
+        <a href="/connexion" class="btn btn-outline-primary">Se connecter</a>
+    </NotAuthorized>
+
+    <Authorized Context="etatAutorise">
+        @if (erreur is not null)
+        {
+            <div class="alert alert-danger" role="alert">@erreur</div>
+        }
+
+        @if (succes is not null)
+        {
+            <div class="alert alert-success" role="status">@succes</div>
+        }
+
+        <h2 class="h4">@(idEnEdition.HasValue ? "Modifier un livre" : "Ajouter un livre")</h2>
+
+        @if (!referentielsCharges)
+        {
+            <p>Les auteurs et les catégories doivent être chargés pour ouvrir le formulaire.</p>
+            <button type="button" class="btn btn-outline-primary mb-3"
+                    disabled="@occupe" @onclick="InitialiserAsync">
+                Réessayer
+            </button>
+        }
+        else if (auteurs.Count == 0 || categories.Count == 0)
+        {
+            <p>Ajoute au moins un auteur et une catégorie avant de créer un livre.</p>
+        }
+        else
+        {
+            <EditForm Model="demande" OnValidSubmit="EnregistrerAsync"
+                      FormName="GestionLivres" class="mb-4">
+                <DataAnnotationsValidator />
+                <ValidationSummary />
+
+                <fieldset disabled="@occupe">
+                    <div class="row g-3">
+                        <div class="col-md-8">
+                            <label for="livre-titre" class="form-label">Titre</label>
+                            <InputText id="livre-titre" class="form-control"
+                                       maxlength="200" @bind-Value="demande.Titre" />
+                        </div>
+
+                        <div class="col-md-4">
+                            <label for="livre-isbn" class="form-label">ISBN</label>
+                            <InputText id="livre-isbn" class="form-control"
+                                       maxlength="13" @bind-Value="demande.Isbn" />
+                            <div class="form-text">Sans espaces ni tirets.</div>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="livre-auteur" class="form-label">Auteur</label>
+                            <InputSelect id="livre-auteur" class="form-select"
+                                         @bind-Value="demande.AuteurId">
+                                <option value="0">Choisir un auteur</option>
+                                @foreach (var auteur in auteurs)
+                                {
+                                    <option value="@auteur.Id">@auteur.Prenom @auteur.Nom</option>
+                                }
+                            </InputSelect>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="livre-categorie" class="form-label">Catégorie</label>
+                            <InputSelect id="livre-categorie" class="form-select"
+                                         @bind-Value="demande.CategorieId">
+                                <option value="0">Choisir une catégorie</option>
+                                @foreach (var categorie in categories)
+                                {
+                                    <option value="@categorie.Id">@categorie.Libelle</option>
+                                }
+                            </InputSelect>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="livre-annee" class="form-label">Année de publication</label>
+                            <InputNumber id="livre-annee" class="form-control"
+                                         min="1" max="9999" @bind-Value="demande.AnneePublication" />
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="livre-stock" class="form-label">Nombre total d’exemplaires</label>
+                            <InputNumber id="livre-stock" class="form-control"
+                                         min="1" @bind-Value="demande.NombreExemplaires" />
+                        </div>
+
+                        <div class="col-12">
+                            <label for="livre-resume" class="form-label">Résumé</label>
+                            <InputTextArea id="livre-resume" class="form-control" rows="3"
+                                           maxlength="4000" @bind-Value="demande.Resume" />
+                        </div>
+
+                        <div class="col-12">
+                            <label for="livre-couverture" class="form-label">
+                                URL de la couverture (facultative)
+                            </label>
+                            <InputText id="livre-couverture" class="form-control"
+                                       maxlength="2048" @bind-Value="demande.CouvertureUrl" />
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary mt-3">
+                        @(idEnEdition.HasValue ? "Enregistrer" : "Ajouter le livre")
+                    </button>
+
+                    @if (idEnEdition.HasValue)
+                    {
+                        <button type="button" class="btn btn-outline-secondary mt-3"
+                                @onclick="ReinitialiserFormulaire">
+                            Annuler
+                        </button>
+                    }
+                </fieldset>
+            </EditForm>
+        }
+
+        @if (livreASupprimer is { } cible)
+        {
+            <div class="alert alert-warning">
+                <p>Supprimer <strong>@cible.Titre</strong> du catalogue ?</p>
+                <button type="button" class="btn btn-danger" disabled="@occupe"
+                        @onclick="() => SupprimerAsync(cible.Id)">
+                    Confirmer
+                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@occupe"
+                        @onclick="AnnulerSuppression">
+                    Annuler
+                </button>
+            </div>
+        }
+
+        <h2 class="h4 mt-4">Livres du catalogue</h2>
+
+        @if (occupe)
+        {
+            <p role="status">Opération en cours…</p>
+        }
+
+        @if (catalogue is { } resultat)
+        {
+            @if (resultat.Elements.Count == 0)
+            {
+                <p>Aucun livre à afficher.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table align-middle">
+                        <thead>
+                            <tr>
+                                <th scope="col">Titre</th>
+                                <th scope="col">Auteur</th>
+                                <th scope="col">Disponibles</th>
+                                <th scope="col">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var livre in resultat.Elements)
+                            {
+                                <tr @key="livre.Id">
+                                    <td><a href="@($"/catalogue/{livre.Id}")">@livre.Titre</a></td>
+                                    <td>@livre.Auteur</td>
+                                    <td>@livre.NombreDisponibles</td>
+                                    <td>
+                                        <button type="button" class="btn btn-sm btn-outline-primary"
+                                                disabled="@(occupe || !referentielsCharges)"
+                                                @onclick="() => ModifierAsync(livre.Id)">
+                                            Modifier
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-danger"
+                                                disabled="@occupe"
+                                                @onclick="() => DemanderSuppression(livre)">
+                                            Supprimer
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (NombrePages > 1)
+            {
+                <nav class="d-flex align-items-center gap-3" aria-label="Pages de gestion des livres">
+                    <button type="button" class="btn btn-outline-primary"
+                            disabled="@(occupe || resultat.Page <= 1)"
+                            @onclick="() => ChangerPageAsync(resultat.Page - 1)">
+                        Précédent
+                    </button>
+                    <span>Page @resultat.Page sur @NombrePages</span>
+                    <button type="button" class="btn btn-outline-primary"
+                            disabled="@(occupe || resultat.Page >= NombrePages)"
+                            @onclick="() => ChangerPageAsync(resultat.Page + 1)">
+                        Suivant
+                    </button>
+                </nav>
+            }
+        }
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private const int TaillePage = 10;
+
+    private List<AuteurDto> auteurs = new();
+    private List<CategorieDto> categories = new();
+    private PageResultat<LivreListeDto>? catalogue;
+    private LivreCreationRequest demande = new() { NombreExemplaires = 1 };
+    private LivreListeDto? livreASupprimer;
+    private int? idEnEdition;
+    private string? erreur;
+    private string? succes;
+    private bool referentielsCharges;
+    private bool occupe;
+
+    private int NombrePages => catalogue is { TaillePage: > 0 } resultat
+        ? (int)Math.Ceiling((double)resultat.TotalElements / resultat.TaillePage)
+        : 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var etat = await EtatAuthentification.GetAuthenticationStateAsync();
+
+        if (etat.User.IsInRole("Bibliothecaire") || etat.User.IsInRole("Admin"))
+        {
+            await InitialiserAsync();
+        }
+    }
+
+    private async Task InitialiserAsync()
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        occupe = true;
+        erreur = null;
+
+        try
+        {
+            auteurs = await Api.GetFromJsonAsync<List<AuteurDto>>("api/auteurs") ?? new();
+            categories = await Api.GetFromJsonAsync<List<CategorieDto>>("api/categories") ?? new();
+            referentielsCharges = true;
+            await ChargerLivresAsync(1);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreur = "Impossible de charger les auteurs ou les catégories.";
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private async Task ChargerLivresAsync(int page)
+    {
+        try
+        {
+            catalogue = await Api.GetFromJsonAsync<PageResultat<LivreListeDto>>(
+                $"api/livres?page={page}&taillePage={TaillePage}");
+
+            // Après une suppression, la dernière page peut ne plus exister.
+            if (catalogue is not null && page > Math.Max(1, NombrePages))
+            {
+                var dernierePage = Math.Max(1, NombrePages);
+                catalogue = await Api.GetFromJsonAsync<PageResultat<LivreListeDto>>(
+                    $"api/livres?page={dernierePage}&taillePage={TaillePage}");
+            }
+
+            if (catalogue is null)
+            {
+                erreur = "L’API n’a pas renvoyé la liste des livres.";
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreur = "Impossible de charger la liste des livres.";
+        }
+    }
+
+    private async Task ChangerPageAsync(int page)
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        occupe = true;
+        erreur = succes = null;
+
+        try
+        {
+            await ChargerLivresAsync(page);
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private async Task ModifierAsync(int id)
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        occupe = true;
+        erreur = succes = null;
+        livreASupprimer = null;
+
+        try
+        {
+            using var reponse = await Api.GetAsync($"api/livres/{id}");
+
+            if (reponse.StatusCode == HttpStatusCode.NotFound)
+            {
+                erreur = "Ce livre n’existe plus.";
+                return;
+            }
+
+            reponse.EnsureSuccessStatusCode();
+            var livre = await reponse.Content.ReadFromJsonAsync<LivreDetailDto>();
+
+            if (livre is null)
+            {
+                erreur = "L’API n’a pas renvoyé la fiche du livre.";
+                return;
+            }
+
+            idEnEdition = livre.Id;
+            demande = new LivreCreationRequest
+            {
+                Titre = livre.Titre,
+                Isbn = livre.Isbn,
+                Resume = livre.Resume,
+                AnneePublication = livre.AnneePublication,
+                NombreExemplaires = livre.NombreExemplaires,
+                CouvertureUrl = livre.CouvertureUrl,
+                AuteurId = livre.AuteurId,
+                CategorieId = livre.CategorieId
+            };
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreur = "Impossible de charger la fiche à modifier.";
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private void ReinitialiserFormulaire()
+    {
+        idEnEdition = null;
+        demande = new LivreCreationRequest { NombreExemplaires = 1 };
+    }
+
+    private void DemanderSuppression(LivreListeDto livre)
+    {
+        erreur = succes = null;
+        livreASupprimer = livre;
+    }
+
+    private void AnnulerSuppression() => livreASupprimer = null;
+
+    private Task EnregistrerAsync()
+    {
+        demande.CouvertureUrl = string.IsNullOrWhiteSpace(demande.CouvertureUrl)
+            ? null
+            : demande.CouvertureUrl.Trim();
+
+        return idEnEdition is int id
+            ? ExecuterAsync(HttpMethod.Put, $"api/livres/{id}", demande, "Livre modifié.")
+            : ExecuterAsync(HttpMethod.Post, "api/livres", demande, "Livre ajouté.");
+    }
+
+    private Task SupprimerAsync(int id) =>
+        ExecuterAsync(HttpMethod.Delete, $"api/livres/{id}", null, "Livre supprimé.");
+
+    private async Task ExecuterAsync(
+        HttpMethod methode, string url, LivreCreationRequest? corps, string confirmation)
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        erreur = succes = null;
+        var jeton = Session.AccessToken;
+
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            erreur = "Connecte-toi avant de modifier le catalogue.";
+            return;
+        }
+
+        occupe = true;
+
+        try
+        {
+            using var requete = new HttpRequestMessage(methode, url);
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            if (corps is not null)
+            {
+                requete.Content = JsonContent.Create(corps);
+            }
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (reponse.IsSuccessStatusCode)
+            {
+                succes = confirmation;
+                livreASupprimer = null;
+                ReinitialiserFormulaire();
+                await ChargerLivresAsync(catalogue?.Page ?? 1);
+                return;
+            }
+
+            switch (reponse.StatusCode)
+            {
+                case HttpStatusCode.Unauthorized:
+                    if (Session.AccessToken == jeton)
+                    {
+                        Session.Fermer();
+                    }
+
+                    erreur = "Session expirée. Reconnecte-toi.";
+                    break;
+
+                case HttpStatusCode.Forbidden:
+                    erreur = "Ton compte ne peut pas modifier le catalogue.";
+                    break;
+
+                case HttpStatusCode.NotFound:
+                    erreur = "Ce livre n’existe plus.";
+                    break;
+
+                case HttpStatusCode.BadRequest:
+                case HttpStatusCode.Conflict:
+                    var probleme = await reponse.Content.ReadFromJsonAsync<ProblemeApi>();
+                    erreur = probleme?.Errors is { Count: > 0 } erreursApi
+                        ? string.Join(" ", erreursApi.Values.SelectMany(messages => messages))
+                        : probleme?.Title ?? "L’API a refusé cette opération.";
+                    break;
+
+                default:
+                    erreur = "L’opération n’a pas pu être enregistrée.";
+                    break;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            erreur = "Impossible de vérifier le résultat. Consulte la liste avant de réessayer.";
+        }
+        catch (JsonException)
+        {
+            erreur = "Impossible de lire la réponse de l’API.";
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private sealed class ProblemeApi
+    {
+        public string? Title { get; set; }
+        public Dictionary<string, string[]>? Errors { get; set; }
+    }
+}

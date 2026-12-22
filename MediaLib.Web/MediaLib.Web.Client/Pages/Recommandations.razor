@@ -1,0 +1,245 @@
+﻿@page "/recommandations"
+@using System.ComponentModel.DataAnnotations
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+
+<PageTitle>Trouver un livre avec l’IA - MediaLib</PageTitle>
+
+<h1>Trouver un livre avec l’IA</h1>
+
+@if (erreur is not null)
+{
+    <div class="alert alert-warning" role="alert">@erreur</div>
+}
+
+<AuthorizeView>
+    <Authorizing>
+        <p role="status">Vérification de la session…</p>
+    </Authorizing>
+
+    <NotAuthorized>
+        <p>Connecte-toi pour obtenir des recommandations du catalogue.</p>
+        <a href="/connexion" class="btn btn-primary">Se connecter</a>
+    </NotAuthorized>
+
+    <Authorized Context="etatAutorise">
+        <p>
+            Décris ce que tu aimerais lire. L’IA te propose jusqu’à trois livres
+            parmi ceux du catalogue.
+        </p>
+
+        <EditForm Model="@demande" OnValidSubmit="RechercherAsync"
+                  FormName="RechercheAvecIA" class="mb-4">
+            <DataAnnotationsValidator />
+
+            <fieldset disabled="@rechercheEnCours">
+                <div class="mb-3">
+                    <label for="recherche-ia" class="form-label">Que veux-tu lire ?</label>
+                    <InputTextArea id="recherche-ia" class="form-control"
+                                   rows="3" maxlength="300"
+                                   placeholder="Exemple : un roman policier avec une enquête"
+                                   aria-describedby="aide-recherche-ia"
+                                   @bind-Value="demande.Recherche" />
+                    <ValidationMessage For="@(() => demande.Recherche)" />
+                    <p id="aide-recherche-ia" class="form-text">
+                        Ta demande est envoyée à Gemini avec des fiches du catalogue.
+                        N’y saisis pas de données personnelles.
+                    </p>
+                </div>
+
+                <div class="form-check mb-3">
+                    <InputCheckbox id="disponibles-ia" class="form-check-input"
+                                   @bind-Value="demande.DisponiblesSeulement" />
+                    <label for="disponibles-ia" class="form-check-label">
+                        Uniquement les livres disponibles
+                    </label>
+                </div>
+
+                <button type="submit" class="btn btn-primary">
+                    @(rechercheEnCours ? "Recherche en cours…" : "Chercher des livres")
+                </button>
+                <a href="/catalogue" class="btn btn-outline-secondary">Retour au catalogue</a>
+            </fieldset>
+        </EditForm>
+
+        @if (rechercheEnCours)
+        {
+            <p role="status">L’IA examine les livres du catalogue. Cela peut prendre quelques secondes.</p>
+        }
+        else if (resultats is { } livres)
+        {
+            @if (livres.Count == 0)
+            {
+                <p role="status">
+                    Aucun livre n’a été retenu. Essaie une catégorie du catalogue
+                    ou élargis ta recherche.
+                </p>
+            }
+            else
+            {
+                <section aria-labelledby="titre-resultats-ia">
+                    <h2 id="titre-resultats-ia" class="h4">Livres recommandés</h2>
+                    <div class="row row-cols-1 row-cols-md-3 g-3">
+                        @foreach (var livre in livres)
+                        {
+                            <div class="col" @key="livre.LivreId">
+                                <article class="card h-100">
+                                    <div class="card-body">
+                                        <h3 class="h5">@livre.Titre</h3>
+                                        <p class="text-muted">@livre.Auteur · @livre.Categorie</p>
+                                        <p>@livre.Raison</p>
+                                        <p class="mb-0">
+                                            @(livre.NombreDisponibles > 0
+                                                ? $"{livre.NombreDisponibles} exemplaire(s) disponible(s)"
+                                                : "Indisponible")
+                                        </p>
+                                    </div>
+                                    <div class="card-footer bg-transparent">
+                                        <a href="@($"/catalogue/{livre.LivreId}")"
+                                           class="btn btn-sm btn-outline-primary">Voir la fiche</a>
+                                    </div>
+                                </article>
+                            </div>
+                        }
+                    </div>
+                </section>
+            }
+        }
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private readonly DemandeRecommandation demande = new();
+    private List<RecommandationLivre>? resultats;
+    private string? erreur;
+    private bool rechercheEnCours;
+
+    private async Task RechercherAsync()
+    {
+        if (rechercheEnCours)
+        {
+            return;
+        }
+
+        erreur = null;
+        resultats = null;
+
+        var jeton = Session.AccessToken;
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            erreur = "Ta session a expiré. Reconnecte-toi.";
+            return;
+        }
+
+        var recherche = demande.Recherche.Trim();
+        if (recherche.Length < 3)
+        {
+            erreur = "Décris ta recherche en au moins trois caractères.";
+            return;
+        }
+
+        rechercheEnCours = true;
+
+        try
+        {
+            // Laisse à l’API le temps d’appliquer son propre délai Gemini de 30 secondes.
+            using var delai = new CancellationTokenSource(TimeSpan.FromSeconds(70));
+            using var requete = new HttpRequestMessage(HttpMethod.Post, "api/recommandations");
+
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+            requete.Content = JsonContent.Create(new
+            {
+                recherche,
+                demande.DisponiblesSeulement
+            });
+
+            using var reponse = await Api.SendAsync(requete, delai.Token);
+
+            if (Session.AccessToken != jeton)
+            {
+                erreur = "Ta session a changé ou a expiré. Reconnecte-toi pour réessayer.";
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                Session.Fermer();
+                erreur = "Ta session a expiré. Reconnecte-toi.";
+                return;
+            }
+
+            if (!reponse.IsSuccessStatusCode)
+            {
+                erreur = reponse.StatusCode switch
+                {
+                    HttpStatusCode.BadRequest => "Vérifie le texte de ta demande.",
+                    HttpStatusCode.TooManyRequests => "Trop de demandes ou quota Gemini atteint. Réessaie plus tard.",
+                    HttpStatusCode.BadGateway => "Gemini n’a pas fourni de réponse exploitable.",
+                    HttpStatusCode.ServiceUnavailable => "Le service de recommandation n’est pas configuré ou est indisponible.",
+                    HttpStatusCode.GatewayTimeout => "Gemini a mis trop de temps à répondre. Réessaie dans un instant.",
+                    _ => "L’API n’a pas pu obtenir de recommandations."
+                };
+                return;
+            }
+
+            var livres = await reponse.Content.ReadFromJsonAsync<List<RecommandationLivre>>(
+                cancellationToken: delai.Token);
+
+            if (Session.AccessToken != jeton)
+            {
+                return;
+            }
+
+            if (livres is null)
+            {
+                erreur = "L’API n’a pas renvoyé de liste de recommandations.";
+                return;
+            }
+
+            resultats = livres;
+        }
+        catch (OperationCanceledException)
+        {
+            erreur = "La demande a pris trop de temps. Réessaie dans un instant.";
+        }
+        catch (HttpRequestException)
+        {
+            erreur = "Impossible de joindre l’API MediaLib. Vérifie qu’elle est démarrée.";
+        }
+        catch (JsonException)
+        {
+            erreur = "La réponse de l’API ne correspond pas au format attendu.";
+        }
+        finally
+        {
+            rechercheEnCours = false;
+        }
+    }
+
+    private sealed class DemandeRecommandation
+    {
+        [Required(ErrorMessage = "Décris le livre ou le thème recherché.")]
+        [StringLength(300, MinimumLength = 3,
+            ErrorMessage = "Saisis entre 3 et 300 caractères.")]
+        public string Recherche { get; set; } = string.Empty;
+
+        public bool DisponiblesSeulement { get; set; } = true;
+    }
+
+    private sealed record RecommandationLivre(
+        int LivreId,
+        string Titre,
+        string Auteur,
+        string Categorie,
+        int NombreDisponibles,
+        string Raison);
+}

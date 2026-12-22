@@ -1,0 +1,264 @@
+﻿@page "/gestion/categories"
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Net.Http.Json
+@using System.Text.Json
+@using MediaLib.Shared.Dtos
+@using MediaLib.Web.Client.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@rendermode @(new InteractiveWebAssemblyRenderMode(prerender: false))
+@inject HttpClient Api
+@inject SessionUtilisateur Session
+@inject AuthenticationStateProvider EtatAuthentification
+
+<PageTitle>Gestion des catégories - MediaLib</PageTitle>
+
+<h1>Gestion des catégories</h1>
+
+<AuthorizeView Roles="Bibliothecaire,Admin">
+    <Authorizing>
+        <p role="status">Vérification des droits…</p>
+    </Authorizing>
+
+    <NotAuthorized>
+        <p>Cette page est réservée aux bibliothécaires et aux administrateurs.</p>
+        <a href="/connexion" class="btn btn-outline-primary">Se connecter</a>
+    </NotAuthorized>
+
+    <Authorized Context="etatAutorise">
+        @if (erreur is not null)
+        {
+            <div class="alert alert-danger" role="alert">@erreur</div>
+        }
+
+        @if (succes is not null)
+        {
+            <div class="alert alert-success" role="status">@succes</div>
+        }
+
+        <h2 class="h4">@(idEnEdition.HasValue ? "Modifier une catégorie" : "Ajouter une catégorie")</h2>
+
+        <EditForm Model="demande" OnValidSubmit="EnregistrerAsync"
+                  FormName="GestionCategories" class="mb-4">
+            <DataAnnotationsValidator />
+
+            <fieldset disabled="@occupe">
+                <label for="libelle-categorie" class="form-label">Libellé</label>
+                <InputText id="libelle-categorie" class="form-control"
+                           maxlength="100" @bind-Value="demande.Libelle" />
+                <ValidationMessage For="@(() => demande.Libelle)" />
+
+                <button type="submit" class="btn btn-primary mt-2">
+                    @(idEnEdition.HasValue ? "Enregistrer" : "Ajouter")
+                </button>
+
+                @if (idEnEdition.HasValue)
+                {
+                    <button type="button" class="btn btn-outline-secondary mt-2"
+                            @onclick="ReinitialiserFormulaire">
+                        Annuler
+                    </button>
+                }
+            </fieldset>
+        </EditForm>
+
+        @if (categorieASupprimer is { } cible)
+        {
+            <div class="alert alert-warning">
+                <p>Supprimer la catégorie <strong>@cible.Libelle</strong> ?</p>
+                <button type="button" class="btn btn-danger" disabled="@occupe"
+                        @onclick="() => SupprimerAsync(cible.Id)">
+                    Confirmer
+                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@occupe"
+                        @onclick="AnnulerSuppression">
+                    Annuler
+                </button>
+            </div>
+        }
+
+        @if (occupe)
+        {
+            <p role="status">Opération en cours…</p>
+        }
+
+        @if (categories.Count == 0 && !occupe && erreur is null)
+        {
+            <p>Aucune catégorie à afficher.</p>
+        }
+        else if (categories.Count > 0)
+        {
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead>
+                        <tr>
+                            <th scope="col">Catégorie</th>
+                            <th scope="col">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var categorie in categories)
+                        {
+                            <tr @key="categorie.Id">
+                                <td>@categorie.Libelle</td>
+                                <td>
+                                    <button type="button" class="btn btn-sm btn-outline-primary"
+                                            disabled="@occupe"
+                                            @onclick="() => Modifier(categorie)">
+                                        Modifier
+                                    </button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger"
+                                            disabled="@occupe"
+                                            @onclick="() => DemanderSuppression(categorie)">
+                                        Supprimer
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Authorized>
+</AuthorizeView>
+
+@code {
+    private List<CategorieDto> categories = new();
+    private CategorieRequest demande = new();
+    private int? idEnEdition;
+    private CategorieDto? categorieASupprimer;
+    private string? erreur;
+    private string? succes;
+    private bool occupe;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var etat = await EtatAuthentification.GetAuthenticationStateAsync();
+
+        if (!etat.User.IsInRole("Bibliothecaire") && !etat.User.IsInRole("Admin"))
+        {
+            return;
+        }
+
+        occupe = true;
+
+        try
+        {
+            await ChargerAsync();
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+
+    private async Task ChargerAsync()
+    {
+        try
+        {
+            categories = await Api.GetFromJsonAsync<List<CategorieDto>>("api/categories")
+                ?? new List<CategorieDto>();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            erreur = "Impossible de charger les catégories.";
+        }
+    }
+
+    private void Modifier(CategorieDto categorie)
+    {
+        erreur = succes = null;
+        categorieASupprimer = null;
+        idEnEdition = categorie.Id;
+        demande = new CategorieRequest { Libelle = categorie.Libelle };
+    }
+
+    private void ReinitialiserFormulaire()
+    {
+        idEnEdition = null;
+        demande = new CategorieRequest();
+    }
+
+    private void DemanderSuppression(CategorieDto categorie)
+    {
+        erreur = succes = null;
+        categorieASupprimer = categorie;
+    }
+
+    private void AnnulerSuppression() => categorieASupprimer = null;
+
+    private Task EnregistrerAsync() =>
+        idEnEdition is int id
+            ? ExecuterAsync(HttpMethod.Put, $"api/categories/{id}", demande, "Catégorie modifiée.")
+            : ExecuterAsync(HttpMethod.Post, "api/categories", demande, "Catégorie ajoutée.");
+
+    private Task SupprimerAsync(int id) =>
+        ExecuterAsync(HttpMethod.Delete, $"api/categories/{id}", null, "Catégorie supprimée.");
+
+    private async Task ExecuterAsync(
+        HttpMethod methode, string url, CategorieRequest? corps, string confirmation)
+    {
+        if (occupe)
+        {
+            return;
+        }
+
+        erreur = succes = null;
+        var jeton = Session.AccessToken;
+
+        if (string.IsNullOrWhiteSpace(jeton))
+        {
+            erreur = "Connecte-toi avant de modifier le catalogue.";
+            return;
+        }
+
+        occupe = true;
+
+        try
+        {
+            using var requete = new HttpRequestMessage(methode, url);
+            requete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jeton);
+
+            if (corps is not null)
+            {
+                requete.Content = JsonContent.Create(corps);
+            }
+
+            using var reponse = await Api.SendAsync(requete);
+
+            if (reponse.IsSuccessStatusCode)
+            {
+                succes = confirmation;
+                categorieASupprimer = null;
+                ReinitialiserFormulaire();
+                await ChargerAsync();
+                return;
+            }
+
+            if (reponse.StatusCode == HttpStatusCode.Unauthorized && Session.AccessToken == jeton)
+            {
+                Session.Fermer();
+            }
+
+            erreur = reponse.StatusCode switch
+            {
+                HttpStatusCode.BadRequest => "Vérifie le libellé de la catégorie.",
+                HttpStatusCode.Unauthorized => "Session expirée. Reconnecte-toi.",
+                HttpStatusCode.Forbidden => "Ton compte ne peut pas modifier les catégories.",
+                HttpStatusCode.NotFound => "Cette catégorie n’existe plus.",
+                HttpStatusCode.Conflict => "Cette catégorie est utilisée par un livre et ne peut pas être supprimée.",
+                _ => "L’opération n’a pas pu être enregistrée."
+            };
+        }
+        catch (HttpRequestException)
+        {
+            erreur = "Impossible de vérifier le résultat. Consulte la liste avant de réessayer.";
+        }
+        finally
+        {
+            occupe = false;
+        }
+    }
+}
